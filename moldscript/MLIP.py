@@ -35,6 +35,8 @@ PROVENANCE_FIELDS = (
     "source_file",
     "source_xyz_sha256",
     "mace_polar_model",
+    "mace_polar_charge",
+    "mace_polar_spin",
     "mace_polar_geometry_type",
     "mace_polar_charge_convention",
     "mace_polar_runner_version",
@@ -306,21 +308,77 @@ class mlip:
                 e_neutral_ev * eV_to_hartree if np.isfinite(e_neutral_ev) else np.nan
             )
 
-            if np.isfinite(e_oxidized_ev) and np.isfinite(e_neutral_ev):
-                ie_h = (e_oxidized_ev - e_neutral_ev) * eV_to_hartree
-                entry["mol"]["vertical_ie"] = ie_h
-                entry["mol"]["ionization_potential"] = ie_h
-            else:
-                entry["mol"]["vertical_ie"] = np.nan
-                entry["mol"]["ionization_potential"] = np.nan
+            ip_ev = (
+                e_oxidized_ev - e_neutral_ev
+                if np.isfinite(e_oxidized_ev) and np.isfinite(e_neutral_ev)
+                else np.nan
+            )
+            attachment_ev = (
+                e_reduced_ev - e_neutral_ev
+                if np.isfinite(e_reduced_ev) and np.isfinite(e_neutral_ev)
+                else np.nan
+            )
+            # Electron affinity is the energy released on attachment, E(N)-E(N+1),
+            # not the raw attachment-state energy difference above.
+            ea_ev = -attachment_ev if np.isfinite(attachment_ev) else np.nan
 
-            if np.isfinite(e_reduced_ev) and np.isfinite(e_neutral_ev):
-                ea_h = (e_reduced_ev - e_neutral_ev) * eV_to_hartree
-                entry["mol"]["vertical_ea"] = ea_h
-                entry["mol"]["electron_affinity"] = ea_h
+            # Preserve the historical molDscript vertical-state columns in Hartree.
+            entry["mol"]["vertical_ie"] = (
+                ip_ev * eV_to_hartree if np.isfinite(ip_ev) else np.nan
+            )
+            entry["mol"]["vertical_ea"] = (
+                attachment_ev * eV_to_hartree
+                if np.isfinite(attachment_ev)
+                else np.nan
+            )
+            entry["mol"]["vertical_attachment_energy_hartree"] = entry["mol"][
+                "vertical_ea"
+            ]
+
+            # Canonical conceptual-DFT descriptors use the same eV convention as
+            # the xTB/AQME columns in the Alegre ESOL workflow.
+            entry["mol"]["ionization_potential"] = ip_ev
+            entry["mol"]["ionization_potential_eV"] = ip_ev
+            entry["mol"]["electron_affinity"] = ea_ev
+            entry["mol"]["electron_affinity_eV"] = ea_ev
+            entry["mol"]["ionization_potential_hartree"] = (
+                ip_ev * eV_to_hartree if np.isfinite(ip_ev) else np.nan
+            )
+            entry["mol"]["electron_affinity_hartree"] = (
+                ea_ev * eV_to_hartree if np.isfinite(ea_ev) else np.nan
+            )
+
+            if np.isfinite(ip_ev) and np.isfinite(ea_ev):
+                chemical_potential_ev = -0.5 * (ip_ev + ea_ev)
+                hardness_ev = ip_ev - ea_ev
+                softness_per_ev = (
+                    1.0 / hardness_ev
+                    if not np.isclose(hardness_ev, 0.0, rtol=0.0, atol=1.0e-15)
+                    else np.nan
+                )
             else:
-                entry["mol"]["vertical_ea"] = np.nan
-                entry["mol"]["electron_affinity"] = np.nan
+                chemical_potential_ev = np.nan
+                hardness_ev = np.nan
+                softness_per_ev = np.nan
+            entry["mol"]["chemical_potential"] = chemical_potential_ev
+            entry["mol"]["chemical_potential_eV"] = chemical_potential_ev
+            entry["mol"]["hardness"] = hardness_ev
+            entry["mol"]["hardness_eV"] = hardness_ev
+            entry["mol"]["softness"] = softness_per_ev
+            entry["mol"]["softness_per_eV"] = softness_per_ev
+            entry["mol"]["chemical_potential_hartree"] = (
+                chemical_potential_ev * eV_to_hartree
+                if np.isfinite(chemical_potential_ev)
+                else np.nan
+            )
+            entry["mol"]["hardness_hartree"] = (
+                hardness_ev * eV_to_hartree if np.isfinite(hardness_ev) else np.nan
+            )
+            entry["mol"]["softness_per_hartree"] = (
+                softness_per_ev / eV_to_hartree
+                if np.isfinite(softness_per_ev)
+                else np.nan
+            )
 
             dipole = self._dipole_vector(states)
             entry["mol"]["dipole_x"] = dipole[0]
@@ -329,6 +387,9 @@ class mlip:
             entry["mol"]["dipole"] = (
                 float(np.linalg.norm(dipole)) if np.all(np.isfinite(dipole)) else np.nan
             )
+            entry["mol"]["dipole_magnitude"] = entry["mol"]["dipole"]
+
+            self._add_polarizability(entry["mol"], base_record["header"])
 
             self._add_atomwise_state_properties(entry["atom"], states, len(atomnos))
 
@@ -365,6 +426,29 @@ class mlip:
             self.data_dict[key] = entry
 
         return self.data_dict
+
+    def _add_polarizability(self, mol_dict, header):
+        """Expose the finite-field scalar in both paper and AQME/xTB units."""
+
+        angstrom3 = self._number(
+            header.get("mace_polar_polarizability_iso_angstrom3")
+        )
+        a0_3 = self._number(header.get("mace_polar_polarizability_iso_a0_3"))
+        bohr_angstrom = 0.529177210903
+        if np.isfinite(angstrom3) and not np.isfinite(a0_3):
+            a0_3 = angstrom3 / (bohr_angstrom**3)
+        elif np.isfinite(a0_3) and not np.isfinite(angstrom3):
+            angstrom3 = a0_3 * (bohr_angstrom**3)
+        if not np.isfinite(angstrom3) or not np.isfinite(a0_3):
+            return
+        mol_dict["polarizability"] = float(a0_3)
+        mol_dict["polarizability_a0_3"] = float(a0_3)
+        mol_dict["polarizability_angstrom3"] = float(angstrom3)
+        field = self._number(
+            header.get("mace_polar_polarizability_field_V_per_A")
+        )
+        if np.isfinite(field):
+            mol_dict["polarizability_field_V_per_A"] = float(field)
 
     def _add_atomwise_state_properties(self, atom_dict, states, natoms):
         property_names = sorted(

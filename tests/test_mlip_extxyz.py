@@ -1,16 +1,22 @@
 from pathlib import Path
+import math
+import os
+import sys
+from copy import deepcopy
 
 import pandas as pd
 import pytest
 
 from moldscript.MLIP import mlip
 from moldscript.get_df import get_df
+from moldscript import moldscript as moldscript_workflow
+from moldscript.sterics import sterics
 
 
 SCHEMA = (
     "species:S:1:pos:R:3:is_moldscript_target:I:1:is_target_partner:I:1:"
     "q_mace_polar:R:1:mace_density_coefficients:R:4:"
-    "mace_forces_eV_per_A:R:3"
+    "mace_atomic_dipole_magnitude:R:1:mace_forces_eV_per_A:R:3"
 )
 
 
@@ -34,6 +40,13 @@ def _write_state(root, state, coordinate_shift=0.0):
     target_flags = (1, 0, 0)
     partner_flags = (0, 1, 0)
 
+    polar_header = (
+        " mace_polar_polarizability_iso_angstrom3=20.0 "
+        "mace_polar_polarizability_iso_a0_3=134.967757 "
+        "mace_polar_polarizability_field_V_per_A=0.0005"
+        if state == "neutral"
+        else ""
+    )
     header = (
         f"Properties={SCHEMA} conformer_id=water_CONF_01 component_id=water "
         f"source_file=water_CONF_01.xyz source_xyz_sha256=fixture "
@@ -41,13 +54,16 @@ def _write_state(root, state, coordinate_shift=0.0):
         f"mace_polar_state={state} mace_polar_charge={charge} "
         f"mace_polar_spin={spin} mace_polar_energy_eV={energy} "
         "mace_polar_dipole_x=0.1 mace_polar_dipole_y=0.2 "
-        "mace_polar_dipole_z=0.3"
+        f"mace_polar_dipole_z=0.3{polar_header}"
     )
     lines = ["3", header]
     for atom_index, symbol in enumerate(symbols):
         x, y, z = positions[atom_index]
         q = charges[atom_index]
         density = (q, q + 0.1, q + 0.2, q + 0.3)
+        atomic_dipole_magnitude = math.sqrt(
+            density[3] ** 2 + density[1] ** 2 + density[2] ** 2
+        )
         force = (0.01 * atom_index, 0.02 * atom_index, 0.03 * atom_index)
         values = (
             symbol,
@@ -58,6 +74,7 @@ def _write_state(root, state, coordinate_shift=0.0):
             partner_flags[atom_index],
             q,
             *density,
+            atomic_dipole_magnitude,
             *force,
         )
         lines.append(" ".join(str(value) for value in values))
@@ -97,6 +114,16 @@ def test_mlip_expands_vectors_pairs_states_and_selects_mapped_atom(tmp_path):
     assert entry["atom"]["q_mace_polar_oxidized"].sum() == pytest.approx(1.0)
     assert entry["atom"]["fplus"].sum() == pytest.approx(1.0)
     assert entry["atom"]["fminus"].sum() == pytest.approx(1.0)
+    assert entry["atom"]["mace_atomic_dipole_magnitude_neutral"][0] > 0
+    assert entry["mol"]["dipole"] == pytest.approx((0.1**2 + 0.2**2 + 0.3**2) ** 0.5)
+    assert entry["mol"]["dipole_magnitude"] == entry["mol"]["dipole"]
+    assert entry["mol"]["ionization_potential"] == pytest.approx(2.0)
+    assert entry["mol"]["electron_affinity"] == pytest.approx(-1.0)
+    assert entry["mol"]["chemical_potential"] == pytest.approx(-0.5)
+    assert entry["mol"]["hardness"] == pytest.approx(3.0)
+    assert entry["mol"]["softness"] == pytest.approx(1.0 / 3.0)
+    assert entry["mol"]["polarizability_angstrom3"] == pytest.approx(20.0)
+    assert entry["mol"]["polarizability"] == pytest.approx(134.967757)
 
 
 def test_mlip_get_df_writes_only_target_atom_and_smarts_bond(tmp_path):
@@ -127,6 +154,71 @@ def test_mlip_get_df_writes_only_target_atom_and_smarts_bond(tmp_path):
         {"atom1_idx": 2, "atom2_idx": 1}
     ]
     assert len([name for name in atom_df if name.startswith("mace_density")]) == 12
+
+
+def test_molecular_volume_and_sasa_work_directly_from_mlip_geometry(tmp_path):
+    _build_fixture(tmp_path)
+    parsed = mlip(
+        tmp_path / "neutral",
+        tmp_path / "reduced",
+        tmp_path / "oxidized",
+        create_dat=False,
+    ).file_data
+    translated = deepcopy(parsed)
+    for axis, offset in zip(
+        ("x_angstrom", "y_angstrom", "z_angstrom"), (7.25, -3.5, 12.0)
+    ):
+        translated["water_CONF_01"]["atom"][axis] = (
+            translated["water_CONF_01"]["atom"][axis] + offset
+        )
+
+    original = sterics(
+        {}, parsed, molecular=True, create_dat=False
+    ).dd["water_CONF_01"]["mol"]
+    moved = sterics(
+        {}, translated, molecular=True, create_dat=False
+    ).dd["water_CONF_01"]["mol"]
+
+    assert original["molecular_volume_angstrom3"] > 0
+    assert original["sasa_angstrom2"] > 0
+    assert moved["molecular_volume_angstrom3"] == pytest.approx(
+        original["molecular_volume_angstrom3"], abs=1e-9
+    )
+    assert moved["sasa_angstrom2"] == pytest.approx(
+        original["sasa_angstrom2"], abs=1e-9
+    )
+
+
+def test_cli_molecular_sterics_writes_mlip_volume_and_sasa(tmp_path, monkeypatch):
+    input_root = tmp_path / "input"
+    _build_fixture(input_root)
+    output = tmp_path / "output"
+    output.mkdir()
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "moldscript",
+            "--mlip_neutral",
+            str(input_root / "neutral"),
+            "--mlip_reduced",
+            str(input_root / "reduced"),
+            "--mlip_oxidized",
+            str(input_root / "oxidized"),
+            "--molecular_sterics",
+            "--no_bond_filter",
+            "--output",
+            str(output) + os.sep,
+        ],
+    )
+
+    moldscript_workflow.main()
+
+    molecule = pd.read_csv(output / "molecule_level.csv")
+    assert molecule.loc[0, "molecular_volume_angstrom3"] > 0
+    assert molecule.loc[0, "sasa_angstrom2"] > 0
+    assert molecule.loc[0, "polarizability"] == pytest.approx(134.9678)
+    assert molecule.loc[0, "chemical_potential"] == pytest.approx(-0.5)
 
 
 def test_mlip_rejects_geometry_changes_across_vertical_states(tmp_path):

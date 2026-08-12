@@ -20,6 +20,8 @@ def _write_mlip_tables(root):
             "conformer_rank": [1, 2, 1],
             "smiles": ["CO", "CO", "N"],
             "vertical_ie": [1.0, 3.0, 7.0],
+            "molecular_volume_angstrom3": [100.0, 120.0, 80.0],
+            "sasa_angstrom2": [200.0, 240.0, 150.0],
         }
     ).to_csv(root / "molecule_level.csv", index=False)
     pd.DataFrame(
@@ -66,11 +68,23 @@ def test_uppercase_mlip_ids_are_aggregated_with_boltzmann_weights(tmp_path):
 
     expected_weights = normalized_boltzmann_weights([-10.0, -9.999], 298.15)
     expected_ie = float(np.dot([1.0, 3.0], expected_weights))
+    expected_volume = float(np.dot([100.0, 120.0], expected_weights))
+    expected_sasa = float(np.dot([200.0, 240.0], expected_weights))
     expected_charge = float(np.dot([0.0, 1.0], expected_weights))
     expected_bond = float(np.dot([1.0, 2.0], expected_weights))
     assert np.isclose(
         molecule.loc[molecule["filename"] == "MOL_A", "vertical_ie"].iloc[0],
         expected_ie,
+    )
+    assert np.isclose(
+        molecule.loc[
+            molecule["filename"] == "MOL_A", "molecular_volume_angstrom3"
+        ].iloc[0],
+        expected_volume,
+    )
+    assert np.isclose(
+        molecule.loc[molecule["filename"] == "MOL_A", "sasa_angstrom2"].iloc[0],
+        expected_sasa,
     )
     assert np.isclose(
         atom.loc[atom["filename"] == "MOL_A", "q_mace_polar_neutral"].iloc[0],
@@ -103,6 +117,12 @@ def test_uppercase_mlip_ids_select_lowest_energy_conformer(tmp_path):
     assert molecule.loc[
         molecule["filename"] == "MOL_A", "vertical_ie"
     ].iloc[0] == 1.0
+    assert molecule.loc[
+        molecule["filename"] == "MOL_A", "molecular_volume_angstrom3"
+    ].iloc[0] == 100.0
+    assert molecule.loc[
+        molecule["filename"] == "MOL_A", "sasa_angstrom2"
+    ].iloc[0] == 200.0
     assert atom.loc[
         atom["filename"] == "MOL_A", "q_mace_polar_neutral"
     ].iloc[0] == 0.0

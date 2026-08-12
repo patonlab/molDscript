@@ -197,20 +197,25 @@ def main():
             "ensemble-only XYZ input."
         )
 
-    if (
-        (args.volume != False or args.vall != False)
-        and molecule_keys(data_dicts)
-        and first_read
-    ):
-        data_dicts = sterics(first_read, data_dicts, args.volume, args.vall, args.radius, output=args.output).dd
-    elif (
-        (args.volume != False or args.vall != False)
-        and molecule_keys(data_dicts)
-    ):
+    buried_volume_requested = args.volume is not False or args.vall is not False
+    if buried_volume_requested and molecule_keys(data_dicts) and not first_read:
         terminal_warning(
             "--volume and --vall require quantum-chemistry structure files; "
             "use --ensemble_radii for ensemble XYZ buried volumes."
         )
+    if (
+        molecule_keys(data_dicts)
+        and (args.molecular_sterics or (buried_volume_requested and first_read))
+    ):
+        data_dicts = sterics(
+            first_read or {},
+            data_dicts,
+            args.volume if first_read else False,
+            args.vall if first_read else False,
+            args.radius,
+            output=args.output,
+            molecular=args.molecular_sterics,
+        ).dd
 
     df_getter = None
     if molecule_keys(data_dicts):

@@ -143,6 +143,9 @@ Substructure and sterics
 ``--vall``
   Compute DBSTEP buried volumes for every atom in each molecule (ignores ``--substructure``).
 
+``--molecular_sterics``
+  Compute whole-molecule RDKit 3D volume (Angstrom cubed) and FreeSASA solvent-accessible surface area (Angstrom squared) from quantum-chemistry or MLIP coordinates. SASA uses periodic-table van der Waals radii and a 1.4 Angstrom probe.
+
 ``--radius VALUE`` or ``--radius "[3.0, 3.5]"``
   Probe radii (in Angstrom) passed to DBSTEP. Accepts a single float or a Python-like list string.
 

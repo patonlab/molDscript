@@ -49,6 +49,7 @@ python -m moldscript \
   --mlip_neutral mace_polar_results/extxyz/neutral \
   --mlip_reduced mace_polar_results/extxyz/reduced \
   --mlip_oxidized mace_polar_results/extxyz/oxidized \
+  --molecular_sterics \
   --substructure "[S,O:1]=[N,P]" \
   --no_bond_filter \
   --output moldscript_features/
@@ -60,6 +61,11 @@ missing or mismatched states. Scalar atomic properties are retained for every
 state. Vector properties are expanded into reproducible scalar columns, so a
 four-component `mace_density_coefficients` array produces 12 atom-level
 columns across the three states and a three-component force produces nine.
+The canonical molecule-level dipole is its scalar magnitude. When present in
+the neutral EXTXYZ header, finite-field MACE polarizability is exposed in both
+Angstrom cubed and the atomic-unit convention used by xTB/AQME. MLIP state
+energies also produce sign-correct IP, EA, chemical potential, hardness, and
+softness descriptors in eV-based units.
 
 MLIP SMARTS matching is performed directly on connectivity inferred from the
 EXTXYZ coordinates. When atom map `:1` is present, that mapped atom is retained
@@ -101,6 +107,7 @@ grid, and non-hydrogen occupancy atoms by default.
 - `--nbo`, `--nmr`, `--charges`, `--fmo` PATH - add module-specific descriptors; pair with `--suffix_*` to specify filename tokens specific to calculation type (required for proper comformer matching).
 - `--fukui_neutral`, `--fukui_reduced`, `--fukui_oxidized` PATH - supply all three charge states for vertical IE/EA and condensed Fukui functions. Again, pair with `--suffix_*` for proper conformer matching.
 - `--mlip_neutral`, `--mlip_reduced`, `--mlip_oxidized` PATH - read paired MACE-POLAR EXTXYZ state directories, including scalar and vector atomic arrays, vertical IE/EA, dipoles, and charge-derived Fukui descriptors.
+- `--molecular_sterics` - compute whole-molecule RDKit 3D volume (Angstrom cubed) and FreeSASA solvent-accessible surface area (Angstrom squared) from either quantum-chemistry or MLIP coordinates. FreeSASA uses periodic-table van der Waals radii and a 1.4 Angstrom solvent probe.
 - `--substructure SMARTS` - limit atom/bond descriptors to a SMARTS match; combine with `--volume` or `--vall` and optional `--radius` list for DBSTEP buried volumes.
 - `--ensemble PATH` - analyze a multi-frame `.xyz` file, or recursively find standard CREST and GOAT ensemble files below a directory. This can be used alone or alongside quantum-output modules.
 - `--suffix_ensemble TAG` - remove a trailing filename tag when matching an ensemble to existing quantum-output molecule keys.
