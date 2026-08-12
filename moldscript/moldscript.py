@@ -79,6 +79,7 @@ def main():
 
 
     first_read = ""
+    mlip_substructure_applied = False
     if args.link:
         # ALL DATA
         all_read = files(calc="link", path=args.link, program=args.program)
@@ -143,14 +144,17 @@ def main():
 
         # MLIP / MACE-Polar extxyz
         if args.mlip_neutral:
+            mlip_substructure = args.substructure if not first_read else ""
             mlip_data = mlip(
                 neutral=args.mlip_neutral,
                 reduced=args.mlip_reduced,
                 oxidized=args.mlip_oxidized,
                 data_dict=data_dicts,
+                substructure=mlip_substructure,
                 output=args.output,
             )
             data_dicts = mlip_data.file_data
+            mlip_substructure_applied = bool(mlip_substructure)
 
         # FUKUI
         if args.fukui_neutral and args.fukui_reduced and args.fukui_oxidized:
@@ -182,10 +186,15 @@ def main():
     if args.substructure != "" and molecule_keys(data_dicts) and first_read:
         substructure_read = files(data_dict=data_dicts, calc="substructure", path=args.opt, suffix=args.suffix_opt)
         data_dicts = substructure(substructure_read.file_data, data_dicts, args.substructure, output=args.output).file_data
-    elif args.substructure != "" and molecule_keys(data_dicts):
+    elif (
+        args.substructure != ""
+        and molecule_keys(data_dicts)
+        and not mlip_substructure_applied
+    ):
         terminal_warning(
             "SMARTS substructure matching requires a quantum-chemistry "
-            "structure; it is not applied to ensemble-only XYZ input."
+            "structure or MLIP EXTXYZ input; it is not applied to "
+            "ensemble-only XYZ input."
         )
 
     if (

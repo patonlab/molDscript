@@ -13,7 +13,7 @@ import math
 from pathlib import Path
 import re
 import time
-from typing import Tuple
+from typing import Optional, Tuple
 
 import numpy as np
 from dbstep.constants import bondi
@@ -42,6 +42,10 @@ _LABELLED_ENERGY_RE = re.compile(
 _UNCONVERGED_RE = re.compile(
     r"\bconverged\s*=\s*false\b", re.IGNORECASE
 )
+_CENTER_INDEX_RE = re.compile(
+    r"\bburied_volume_center_index_0based\s*=\s*(\d+)\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -54,6 +58,7 @@ class XYZEnsemble:
     atomic_numbers: np.ndarray
     coordinates: np.ndarray
     energies_hartree: np.ndarray
+    buried_volume_center_indices: Optional[Tuple[int, ...]] = None
 
     @property
     def n_conformers(self):
@@ -155,6 +160,15 @@ def _parse_comment_energy(comment, path, frame_number):
     return energy
 
 
+def _parse_comment_center_indices(comment):
+    """Return optional zero-based buried-volume centers from an XYZ comment."""
+
+    matches = [int(value) for value in _CENTER_INDEX_RE.findall(comment)]
+    if not matches:
+        return None
+    return tuple(dict.fromkeys(matches))
+
+
 def _normalise_symbol(value, path, line_number):
     symbol = value[:1].upper() + value[1:].lower()
     try:
@@ -177,6 +191,7 @@ def read_xyz_ensemble(path, suffix=""):
     lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     frame_coordinates = []
     energies = []
+    frame_center_indices = []
     expected_natoms = None
     expected_symbols = None
     atomic_numbers = None
@@ -207,9 +222,9 @@ def read_xyz_ensemble(path, suffix=""):
                 f"{path}: frame {frame_number} is missing its comment line"
             )
 
-        energies.append(
-            _parse_comment_energy(lines[position], path, frame_number)
-        )
+        comment = lines[position]
+        energies.append(_parse_comment_energy(comment, path, frame_number))
+        frame_center_indices.append(_parse_comment_center_indices(comment))
         position += 1
 
         symbols = []
@@ -270,6 +285,22 @@ def read_xyz_ensemble(path, suffix=""):
     if not energies:
         raise ValueError(f"{path}: no XYZ conformers were found")
 
+    declared_centers = frame_center_indices[0]
+    if any(indices != declared_centers for indices in frame_center_indices):
+        raise ValueError(
+            f"{path}: buried-volume center declarations must be identical "
+            "on every ensemble frame"
+        )
+    if declared_centers is not None:
+        invalid_centers = [
+            index for index in declared_centers if index >= expected_natoms
+        ]
+        if invalid_centers:
+            raise ValueError(
+                f"{path}: buried-volume center indices {invalid_centers} are "
+                f"outside the 0-{expected_natoms - 1} atom range"
+            )
+
     return XYZEnsemble(
         name=_ensemble_name(path, suffix=suffix),
         path=path,
@@ -277,6 +308,7 @@ def read_xyz_ensemble(path, suffix=""):
         atomic_numbers=atomic_numbers,
         coordinates=np.asarray(frame_coordinates, dtype=float),
         energies_hartree=np.asarray(energies, dtype=float),
+        buried_volume_center_indices=declared_centers,
     )
 
 
@@ -609,20 +641,43 @@ def _buried_volume_by_atom(
     grid_spacing,
     include_hydrogen,
     excluded_indices,
+    center_indices=None,
 ):
-    """Return per-conformer buried volume around every atom."""
+    """Return per-conformer buried volume around requested atoms.
+
+    Unrequested atom columns are retained as NaN so the result remains aligned
+    with all other atom-level descriptor arrays.
+    """
 
     atom_count = len(symbols)
+    if center_indices is None:
+        center_indices = tuple(range(atom_count))
+    else:
+        center_indices = tuple(
+            dict.fromkeys(int(index) for index in center_indices)
+        )
+        invalid = [
+            index
+            for index in center_indices
+            if index < 0 or index >= atom_count
+        ]
+        if invalid:
+            raise ValueError(
+                f"Ensemble buried-volume centers {invalid} are outside the "
+                f"0-{atom_count - 1} atom range"
+            )
+        if not center_indices:
+            raise ValueError("At least one buried-volume center is required")
     grid_data = _sphere_grid(max(radii), grid_spacing)
     volume_matrices = {
-        radius: np.zeros(
-            (len(coordinates), atom_count), dtype=float
+        radius: np.full(
+            (len(coordinates), atom_count), np.nan, dtype=float
         )
         for radius in radii
     }
     missing_radii = set()
 
-    for center_index in range(atom_count):
+    for center_index in center_indices:
         center_values, missing = _buried_volume_series(
             coordinates,
             coordinates[:, center_index, :],
@@ -703,6 +758,7 @@ def _analyze_ensemble_job(job):
             grid_spacing,
             include_hydrogen,
             excluded_indices,
+            center_indices=ensemble_data.buried_volume_center_indices,
         )
         for radius, values in volume_matrices.items():
             root = (

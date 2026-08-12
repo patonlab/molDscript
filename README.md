@@ -42,6 +42,33 @@ python -m moldscript \
   --ensemble_radii "[3.5]"
 ```
 
+For matched MACE-POLAR neutral, reduced, and oxidized EXTXYZ files:
+
+```shell
+python -m moldscript \
+  --mlip_neutral mace_polar_results/extxyz/neutral \
+  --mlip_reduced mace_polar_results/extxyz/reduced \
+  --mlip_oxidized mace_polar_results/extxyz/oxidized \
+  --substructure "[S,O:1]=[N,P]" \
+  --no_bond_filter \
+  --output moldscript_features/
+```
+
+The MLIP reader pairs states by `conformer_id` (falling back to the source
+filename), verifies identical atom order and fixed coordinates, and rejects
+missing or mismatched states. Scalar atomic properties are retained for every
+state. Vector properties are expanded into reproducible scalar columns, so a
+four-component `mace_density_coefficients` array produces 12 atom-level
+columns across the three states and a three-component force produces nine.
+
+MLIP SMARTS matching is performed directly on connectivity inferred from the
+EXTXYZ coordinates. When atom map `:1` is present, that mapped atom is retained
+in `atom_level.csv`; bonds explicitly present in the SMARTS are retained in
+`bond_level.csv`. Embedded `is_moldscript_target` and `is_target_partner`
+arrays, when present, are strict audit checks rather than substitutes for the
+SMARTS match. The combined SMARTS above selects sulfur in S=N substrates and
+oxygen in P=O catalysts while retaining the corresponding S=N or P=O bond.
+
 Directory input recognizes CREST `crest_conformers.xyz` /
 `*_crest_conformers.xyz` files and ORCA GOAT `*.finalensemble.xyz` files. Any
 equivalent multi-frame XYZ filename can be passed directly. Comment-line
@@ -54,6 +81,11 @@ Buried volume is instead an atom-level descriptor: every atom is used as a
 center, and every requested radius adds the minimum, maximum,
 Boltzmann-weighted mean, and lowest-energy-conformer `%Vbur` to
 `atom_level.csv`. The Boltzmann mean uses `--temp` (298.15 K by default).
+For a pre-mapped atom, add
+`buried_volume_center_index_0based=N` to every comment line in that ensemble.
+Only the declared center is evaluated, while all atom-level arrays retain
+their original length and ordering. This avoids calculating unused centers in
+large MLIP-derived ensembles.
 
 An ensemble-only run with buried volume writes `molecule_level.csv` and
 `atom_level.csv`, but no bond table. When quantum outputs are also supplied,
@@ -66,12 +98,13 @@ grid, and non-hydrogen occupancy atoms by default.
 ## Core Inputs & Flags
 - `--opt PATH` - baseline optimization files and conformer metadata for quantum-output workflows; not required for single-point-only or ensemble-only analysis.
 - `--spc PATH` - single-point energies that replace optimization SCF energies.
-- `--nbo`, `--nmr`, `--charges`, `--fmo` PATH - add module-specific descriptors; pair with `--suffix_*` to specify filename tokens specific to calculation type (required for proper comformer matching). 
+- `--nbo`, `--nmr`, `--charges`, `--fmo` PATH - add module-specific descriptors; pair with `--suffix_*` to specify filename tokens specific to calculation type (required for proper comformer matching).
 - `--fukui_neutral`, `--fukui_reduced`, `--fukui_oxidized` PATH - supply all three charge states for vertical IE/EA and condensed Fukui functions. Again, pair with `--suffix_*` for proper conformer matching.
+- `--mlip_neutral`, `--mlip_reduced`, `--mlip_oxidized` PATH - read paired MACE-POLAR EXTXYZ state directories, including scalar and vector atomic arrays, vertical IE/EA, dipoles, and charge-derived Fukui descriptors.
 - `--substructure SMARTS` - limit atom/bond descriptors to a SMARTS match; combine with `--volume` or `--vall` and optional `--radius` list for DBSTEP buried volumes.
 - `--ensemble PATH` - analyze a multi-frame `.xyz` file, or recursively find standard CREST and GOAT ensemble files below a directory. This can be used alone or alongside quantum-output modules.
 - `--suffix_ensemble TAG` - remove a trailing filename tag when matching an ensemble to existing quantum-output molecule keys.
-- `--ensemble_radii "[3.5]"` - sphere radii (Angstrom) for atom-level buried-volume summaries; every atom is evaluated as the center. Set `[]` to omit this comparatively expensive descriptor.
+- `--ensemble_radii "[3.5]"` - sphere radii (Angstrom) for atom-level buried-volume summaries; every atom is evaluated unless the XYZ comments declare `buried_volume_center_index_0based=N`. Set `[]` to omit this comparatively expensive descriptor.
 - `--ensemble_grid 0.25` - buried-volume voxel spacing in Angstrom.
 - `--ensemble_include_h` - allow hydrogen atoms to contribute to buried-volume occupancy. Hydrogen atoms still receive centered buried-volume descriptors when this flag is omitted.
 - `--ensemble_exclude "[1, 2]"` - additional 1-based atoms that cannot contribute to buried-volume occupancy. Excluded atoms still receive their own centered descriptors.
@@ -81,7 +114,7 @@ every XYZ frame, including among atoms of the same element. Changes in element
 order are rejected. A permutation of two same-element atoms is usually
 undetectable from XYZ element labels alone, but remains unsupported because it
 mixes atom identities across conformers.
-- `--boltz`, `--min_max`, `--lowe` - compute Boltzmann-weighted averages, min/max/range tables (using `--cut`), and lowest-energy snapshots for quantum-chemistry conformer rows. These reducers are ignored for ensemble-only XYZ input because its steric ranges are already summarized internally. Adjust `--temp` (K) as needed.
+- `--boltz`, `--min_max`, `--lowe` - compute Boltzmann-weighted averages, min/max/range tables (using `--cut`), and lowest-energy snapshots for conformer rows. `--boltz` and `--lowe` also support MLIP EXTXYZ input. MLIP conformers are grouped by the explicit `component_id` metadata field when available; older inputs fall back to a case-insensitive `_conf_1`/`_CONF_01` filename convention. Ensemble-only XYZ input ignores these reducers because its steric ranges are already summarized internally. Adjust `--temp` (K) as needed.
 - `--temp FLOAT` - temperature in Kelvin for standard conformer reducers and the atom-level ensemble `%Vbur` Boltzmann mean.
 - `--output PREFIX` - prepend every generated filename; append a slash to target a directory. Use `--no_mol`, `--no_atom`, `--no_bond`, or `--no_bond_filter` to tailor CSV output.
 - `--workers N` - parse independent quantum output files in parallel. Start with a modest value such as `--workers 4` for large batches, then increase if memory use is acceptable.
@@ -89,8 +122,8 @@ mixes atom identities across conformers.
 
 ## Output Artefacts
 - `molecule_level.csv`, `bond_level.csv`, `atom_level.csv` - aligned descriptors per calculation, bond pair, or atom.
-- `ensemble_*.csv`, `boltzmann_weights.csv` - created when `--boltz` is enabled.
-- `min_max_range_*.csv`, `lowest_energy_*.csv` - created when `--min_max` or `--lowe` are requested.
+- `ensemble_*.csv`, `boltzmann_weights.csv` - created when `--boltz` is enabled. The weight table records component IDs, relative energies, temperature, and the energy-minimum marker.
+- `min_max_range_*.csv`, `lowest_energy_*.csv` - created when `--min_max` or `--lowe` are requested. `--lowe` additionally writes `lowest_energy_conformers.csv` as a selection audit.
 - `--ensemble` adds radius-of-gyration and shape min/max/range columns to `molecule_level.csv`, and per-atom buried-volume min/max/Boltzmann-mean/lowest-energy columns to `atom_level.csv` when radii are requested. It does not create additional ensemble-specific CSV files or directories.
 - `MOLDSCRIPT.dat` - a single run log capturing provenance, parsed files, module sections, and CPU-time summaries.
 

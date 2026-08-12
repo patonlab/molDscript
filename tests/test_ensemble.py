@@ -66,6 +66,71 @@ def test_reader_supports_crest_and_goat_comments_and_names(tmp_path):
     assert goat_data.energies_hartree.tolist() == [-20.0, -19.999]
 
 
+def test_reader_accepts_consistent_zero_based_buried_volume_center(tmp_path):
+    xyz = _write_xyz(
+        tmp_path / "centered.xyz",
+        [
+            (
+                "energy: -10.0 buried_volume_center_index_0based=1",
+                [("C", 0, 0, 0), ("N", 1, 0, 0), ("H", 2, 0, 0)],
+            ),
+            (
+                "energy: -9.9 buried_volume_center_index_0based=1",
+                [("C", 0, 0, 0), ("N", 1, 0.1, 0), ("H", 2, 0, 0)],
+            ),
+        ],
+    )
+
+    parsed = read_xyz_ensemble(xyz)
+
+    assert parsed.buried_volume_center_indices == (1,)
+
+
+def test_reader_rejects_inconsistent_buried_volume_centers(tmp_path):
+    xyz = _write_xyz(
+        tmp_path / "inconsistent.xyz",
+        [
+            (
+                "energy: -10.0 buried_volume_center_index_0based=0",
+                [("C", 0, 0, 0), ("N", 1, 0, 0)],
+            ),
+            (
+                "energy: -9.9 buried_volume_center_index_0based=1",
+                [("C", 0, 0, 0), ("N", 1, 0.1, 0)],
+            ),
+        ],
+    )
+
+    with pytest.raises(ValueError, match="must be identical"):
+        read_xyz_ensemble(xyz)
+
+
+def test_declared_center_limits_buried_volume_and_preserves_alignment(tmp_path):
+    xyz = _write_xyz(
+        tmp_path / "targeted.xyz",
+        [
+            (
+                "energy: -10.0 buried_volume_center_index_0based=1",
+                [("C", 0, 0, 0), ("N", 1.5, 0, 0), ("O", 0, 2, 0)],
+            ),
+            (
+                "energy: -9.999 buried_volume_center_index_0based=1",
+                [("C", 0, 0, 0), ("N", 1.5, 0.1, 0), ("O", 0, 2.1, 0)],
+            ),
+        ],
+    )
+
+    result = ensemble(xyz, radii=[3.0], grid=0.4, create_dat=False)
+    values = result.file_data["targeted"]["atom"][
+        "ensemble_buried_volume_r_3A_boltzmann_mean_percent"
+    ]
+
+    assert values.shape == (3,)
+    assert np.isnan(values[0])
+    assert np.isfinite(values[1])
+    assert np.isnan(values[2])
+
+
 def test_directory_discovery_selects_only_standard_ensemble_files(tmp_path):
     crest_file = tmp_path / "molecule_crest_conformers.xyz"
     goat_file = tmp_path / "molecule.finalensemble.xyz"
