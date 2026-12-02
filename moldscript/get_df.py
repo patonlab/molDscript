@@ -83,8 +83,12 @@ class get_df:
         for prop in list(moldf.keys()):
             append_run_log(f"\t- {prop}")
         moldf.insert(0, "filename", col)
+        # Preserve full-precision electronic energies for conformer selection
+        # and Boltzmann populations.  The public descriptor CSV remains
+        # rounded for readability, but 1e-4 Hartree rounding is large enough
+        # to perturb populations at room temperature.
+        self.energies = moldf[['filename', 'scfenergy']].copy()
         moldf = moldf.round(4)
-        self.energies = moldf[['filename', 'scfenergy']]
         moldf.drop('scfenergy', axis=1, inplace=True)
         moldf.to_csv(mol_csv, index=False)
 

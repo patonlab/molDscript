@@ -18,9 +18,6 @@ import moldscript.xyz2mol as xyz2mol
 STATE_ORDER = ("neutral", "reduced", "oxidized")
 TARGET_FLAG_PROPERTIES = ("is_moldscript_target", "is_target_partner")
 PROVENANCE_FIELDS = (
-    "case",
-    "component_type",
-    "component_label",
     "component_id",
     "conformer_id",
     "conformer_rank",

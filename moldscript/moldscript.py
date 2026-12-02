@@ -198,20 +198,28 @@ def main():
         )
 
     buried_volume_requested = args.volume is not False or args.vall is not False
-    if buried_volume_requested and molecule_keys(data_dicts) and not first_read:
+    if (
+        buried_volume_requested
+        and molecule_keys(data_dicts)
+        and not first_read
+        and not args.mlip_neutral
+    ):
         terminal_warning(
-            "--volume and --vall require quantum-chemistry structure files; "
-            "use --ensemble_radii for ensemble XYZ buried volumes."
+            "--volume and --vall require quantum-chemistry or MLIP structure "
+            "input; use --ensemble_radii for ensemble-only XYZ buried volumes."
         )
     if (
         molecule_keys(data_dicts)
-        and (args.molecular_sterics or (buried_volume_requested and first_read))
+        and (
+            args.molecular_sterics
+            or (buried_volume_requested and (first_read or args.mlip_neutral))
+        )
     ):
         data_dicts = sterics(
             first_read or {},
             data_dicts,
-            args.volume if first_read else False,
-            args.vall if first_read else False,
+            args.volume if (first_read or args.mlip_neutral) else False,
+            args.vall if (first_read or args.mlip_neutral) else False,
             args.radius,
             output=args.output,
             molecular=args.molecular_sterics,

@@ -189,6 +189,25 @@ def test_molecular_volume_and_sasa_work_directly_from_mlip_geometry(tmp_path):
     )
 
 
+def test_atom_centred_buried_volume_works_directly_from_mlip_geometry(tmp_path):
+    _build_fixture(tmp_path)
+    parsed = mlip(
+        tmp_path / "neutral",
+        tmp_path / "reduced",
+        tmp_path / "oxidized",
+        substructure="[O:1]-[H]",
+        create_dat=False,
+    ).file_data
+
+    result = sterics(
+        {}, parsed, volume=True, radii=3.0, create_dat=False
+    ).dd["water_CONF_01"]["sterics"]
+
+    assert result["atom_index"] == [1]
+    assert len(result["buried_volume_r_3.0"]) == 1
+    assert 0.0 <= result["buried_volume_r_3.0"][0] <= 100.0
+
+
 def test_cli_molecular_sterics_writes_mlip_volume_and_sasa(tmp_path, monkeypatch):
     input_root = tmp_path / "input"
     _build_fixture(input_root)
@@ -219,6 +238,30 @@ def test_cli_molecular_sterics_writes_mlip_volume_and_sasa(tmp_path, monkeypatch
     assert molecule.loc[0, "sasa_angstrom2"] > 0
     assert molecule.loc[0, "polarizability"] == pytest.approx(134.9678)
     assert molecule.loc[0, "chemical_potential"] == pytest.approx(-0.5)
+
+
+def test_molecular_sterics_falls_back_when_graph_inference_fails(
+    tmp_path, monkeypatch
+):
+    input_root = tmp_path / "input"
+    _build_fixture(input_root)
+    parsed = mlip(
+        input_root / "neutral",
+        input_root / "reduced",
+        input_root / "oxidized",
+        create_dat=False,
+    ).file_data
+
+    def fail_graph_inference(*args, **kwargs):
+        raise SystemExit("synthetic valence-assignment failure")
+
+    monkeypatch.setattr("moldscript.sterics.xyz2mol.xyz2mol", fail_graph_inference)
+    molecule = sterics({}, parsed, molecular=True, create_dat=False).dd[
+        "water_CONF_01"
+    ]["mol"]
+
+    assert molecule["molecular_volume_angstrom3"] > 0
+    assert molecule["sasa_angstrom2"] > 0
 
 
 def test_mlip_rejects_geometry_changes_across_vertical_states(tmp_path):

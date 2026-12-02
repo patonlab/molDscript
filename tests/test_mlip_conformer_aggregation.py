@@ -1,3 +1,6 @@
+import datetime
+import os
+
 import numpy as np
 import pandas as pd
 
@@ -7,6 +10,7 @@ from moldscript.conformer_aggregation import (
     normalized_boltzmann_weights,
 )
 from moldscript.lowe import lowe
+from moldscript.get_df import get_df
 
 
 def _write_mlip_tables(root):
@@ -136,3 +140,27 @@ def test_component_name_fallback_is_case_insensitive():
     assert component_id_from_filename("mol_a_conf_2") == "mol_a"
     assert component_id_from_filename("mol_a_conformer-3-opt") == "mol_a"
     assert component_id_from_filename("already_component") == "already_component"
+
+
+def test_get_df_preserves_full_precision_energies_for_aggregation(tmp_path):
+    precise_energy = -10.000049
+    data = {
+        "CPU_time": [],
+        "MOL_A_CONF_01": {
+            "mol": {"scfenergy": precise_energy, "descriptor": 1.234567},
+            "atom": {"atomnos": [1]},
+            "bond": {},
+            "CPU_time": datetime.timedelta(0),
+        },
+    }
+
+    tables = get_df(
+        data,
+        prefix=str(tmp_path) + os.sep,
+        no_atom=True,
+        no_bond=True,
+    )
+
+    assert tables.energies.loc[0, "scfenergy"] == precise_energy
+    written = pd.read_csv(tmp_path / "molecule_level.csv")
+    assert written.loc[0, "descriptor"] == 1.2346

@@ -5,6 +5,8 @@
 
 import ast
 import os
+from pathlib import Path
+import tempfile
 import time
 
 import cclib
@@ -38,21 +40,79 @@ class sterics:
         self.data = opt_data or {}
         self.dd = data_dict
         self.rad = radii
+        self._temporary_structure_dir = None
         self.args.log.write("-- Steric Parameter Collection starting")
         if vall is not False or volume is not False:
             if not self.data:
-                raise ValueError(
-                    "Atom-centred buried volumes require quantum-chemistry structure files."
-                )
-            if vall is not False:
-                self.get_params(vall=vall)
-            else:
-                self.get_params(volume=volume)
+                self.data = self._materialize_coordinate_files()
+            try:
+                if vall is not False:
+                    self.get_params(vall=vall)
+                else:
+                    self.get_params(volume=volume)
+            finally:
+                if self._temporary_structure_dir is not None:
+                    self._temporary_structure_dir.cleanup()
+                    self._temporary_structure_dir = None
         if molecular:
             self.get_molecular_features()
         elapsed_time = round(time.time() - t1, 2)
         self.args.log.write(f"-- Steric Parameter Collection complete in {elapsed_time} seconds\n")
         self.args.log.finalize()
+
+    def _materialize_coordinate_files(self):
+        """Create temporary XYZ inputs from an MLIP data dictionary.
+
+        DBSTEP accepts XYZ coordinates, so an MLIP structure does not need a
+        synthetic quantum-chemistry output file.  The files exist only for the
+        duration of the sterics calculation and carry no dataset-specific
+        metadata.
+        """
+
+        names = molecule_keys(self.dd)
+        if not names:
+            raise ValueError(
+                "Atom-centred buried volumes require structure coordinates."
+            )
+        self._temporary_structure_dir = tempfile.TemporaryDirectory(
+            prefix="moldscript_mlip_sterics_"
+        )
+        root = Path(self._temporary_structure_dir.name)
+        periodic_table = Chem.GetPeriodicTable()
+        structures = {}
+        for sequence, fname in enumerate(names):
+            entry = self.dd[fname]
+            atom_data = entry.get("atom", {})
+            atomnos = np.asarray(atom_data.get("atomnos", []), dtype=int)
+            coordinates = np.column_stack(
+                (
+                    atom_data.get("x_angstrom", []),
+                    atom_data.get("y_angstrom", []),
+                    atom_data.get("z_angstrom", []),
+                )
+            ).astype(float)
+            if (
+                atomnos.ndim != 1
+                or len(atomnos) == 0
+                or coordinates.shape != (len(atomnos), 3)
+                or not np.all(np.isfinite(coordinates))
+            ):
+                raise ValueError(
+                    f"MLIP entry {fname!r} does not contain finite N x 3 coordinates."
+                )
+            path = root / f"structure_{sequence:06d}.xyz"
+            lines = [str(len(atomnos)), str(fname)]
+            for atomic_number, (x_coord, y_coord, z_coord) in zip(
+                atomnos, coordinates
+            ):
+                symbol = periodic_table.GetElementSymbol(int(atomic_number))
+                lines.append(
+                    f"{symbol} {float(x_coord):.12f} "
+                    f"{float(y_coord):.12f} {float(z_coord):.12f}"
+                )
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            structures[fname] = str(path)
+        return structures
 
     def get_molecular_features(self, probe_radius=1.4, grid_spacing=0.2):
         """Add 3D molecular volume (A^3) and SASA (A^2) to ``mol`` data.
@@ -126,11 +186,40 @@ class sterics:
                 [int(value) for value in atomnos], coords, charge=charge
             )[0]
         except (Exception, SystemExit) as exc:
-            raise ValueError(
-                f"Could not infer a molecular graph for 3D sterics: {fname}"
-            ) from exc
+            # Whole-molecule volume and SASA depend on atomic identities and
+            # coordinates, not on bond orders.  Optimized geometries can
+            # occasionally defeat xyz2mol's valence assignment (for example,
+            # diffuse C-I/H contacts in diiodomethane), so retain a safe
+            # coordinate-only fallback instead of discarding the molecule.
+            self.args.log.write_only(
+                "!  Molecular graph inference failed for "
+                f"{fname}; using a coordinate-only molecule for volume/SASA"
+            )
+            mol = self._coordinate_only_molecule(atomnos, coords)
         if mol.GetNumConformers() == 0:
             raise ValueError(f"No 3D conformer was constructed for {fname}")
+        return mol
+
+    @staticmethod
+    def _coordinate_only_molecule(atomnos, coords):
+        """Construct an explicit-atom RDKit molecule without inferred bonds."""
+
+        atomnos = np.asarray(atomnos, dtype=int)
+        coords = np.asarray(coords, dtype=float)
+        if coords.shape != (len(atomnos), 3) or not np.all(np.isfinite(coords)):
+            raise ValueError("Coordinate-only sterics require finite N x 3 coordinates")
+        editable = Chem.RWMol()
+        for atomic_number in atomnos:
+            editable.AddAtom(Chem.Atom(int(atomic_number)))
+        mol = editable.GetMol()
+        conformer = Chem.Conformer(len(atomnos))
+        for atom_index, (x_coord, y_coord, z_coord) in enumerate(coords):
+            conformer.SetAtomPosition(
+                atom_index,
+                (float(x_coord), float(y_coord), float(z_coord)),
+            )
+        mol.AddConformer(conformer, assignId=True)
+        mol.UpdatePropertyCache(strict=False)
         return mol
     def get_params(self, vall=False, volume=False):
         try:
