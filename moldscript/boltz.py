@@ -1,164 +1,197 @@
-######################################################.
-#  This file stores the boltzmann weighting class    #
-######################################################.
+"""Boltzmann-weighted conformer aggregation."""
 
-import pandas as pd
+from pathlib import Path
+
 import numpy as np
+import pandas as pd
+
+from moldscript.conformer_aggregation import (
+    HARTREE_TO_KCAL_MOL,
+    attach_component_metadata,
+    filename_component_map,
+    normalized_boltzmann_weights,
+    ordered_columns,
+    prepare_molecule_table,
+    read_optional_table,
+    weighted_numeric_value,
+)
 from moldscript.utils import emit
-boltzmann_constant = 3.1668114e-6
+
+
+_MOLECULE_ID_NUMERIC = {
+    "conformer_rank",
+    "target_atom_index_0based",
+    "target_atom_index_1based",
+    "target_partner_index_0based",
+    "target_partner_index_1based",
+}
+_ATOM_ID_NUMERIC = {
+    "atom_index",
+    "atomnos",
+    "x_angstrom",
+    "y_angstrom",
+    "z_angstrom",
+    "is_moldscript_target",
+    "is_target_partner",
+    "substructure_map_number",
+}
+_BOND_ID_NUMERIC = {"atom1_idx", "atom2_idx"}
+
 
 class boltz:
-    def __init__(self, temp = 298.15,  prefix='', energies=None ):
+    """Create Boltzmann-weighted molecule, atom, and bond tables."""
 
-        self.temp = temp
-        self.prefix = prefix
+    def __init__(self, temp=298.15, prefix="", energies=None):
+        self.temp = float(temp)
+        self.prefix = str(prefix)
         self.energies = energies
         self.weight_dict = {}
+        self.filename_to_component = {}
+        self.molecule_df = None
         self.mol_boltz()
         self.atom_boltz()
         self.bond_boltz()
 
     def mol_boltz(self):
-        ensemble_mol_csv = str(self.prefix) + 'ensemble_molecule_level.csv'
-        mol_df = pd.read_csv(str(self.prefix) + 'molecule_level.csv')
-        mol_df = pd.merge(mol_df, self.energies, on='filename')
+        output_path = Path(self.prefix) / "ensemble_molecule_level.csv"
+        molecule_df = prepare_molecule_table(self.prefix, self.energies)
+        self.molecule_df = molecule_df
+        self.filename_to_component = filename_component_map(molecule_df)
+        emit(
+            "Averaging molecule-level descriptors over conformers into "
+            f"{output_path}",
+            style="cyan",
+        )
 
-        emit('Averaging molecule-level descriptors over conformers into {}'.format(ensemble_mol_csv), style="cyan")
-        basenames = mol_df['filename'].str.split('_conf').str[0].unique()
-        weighted_df = pd.DataFrame()
-        for name in basenames:
-            tempdf = mol_df[mol_df['filename'].str.split('_conf').str[0] == name]
-            fullname = list(tempdf['filename'])[0]
-            if len(tempdf) == 1:
-                tempdf['filename'] = [name]
-                output_df = tempdf
-                self.weight_dict[fullname] = 1
-            else:
-                # Calculate Boltzmann weights
-                # Make scfenergy values relative to the lowest one
-                # work on a copy to avoid SettingWithCopy issues
-                tempdf = tempdf.copy()
-                tempdf['scfenergy'] = tempdf['scfenergy'] - tempdf['scfenergy'].min()
-                tempdf['Exponent'] = -tempdf['scfenergy'] / (boltzmann_constant * self.temp)
+        output_rows = []
+        weight_rows = []
+        for component_id, group in molecule_df.groupby(
+            "_component_id", sort=True, dropna=False
+        ):
+            group = group.sort_values("filename").reset_index(drop=True)
+            energies = group["scfenergy"].to_numpy(dtype=float)
+            weights = normalized_boltzmann_weights(energies, self.temp)
+            lowest_position = int(np.argmin(energies))
+            entropy = -float(np.sum(weights[weights > 0] * np.log(weights[weights > 0])))
 
-                tempdf['Boltzmann_weight'] = np.exp(tempdf['Exponent'])
-                # Normalize Boltzmann weights so they sum to 1
-                tempdf['Boltzmann_weight'] = tempdf['Boltzmann_weight'] / tempdf['Boltzmann_weight'].sum()
-                # print(name)
-                # print(tempdf[['filename', 'scfenergy', 'Exponent', 'Boltzmann_weight']])
-                # Normalize weights
-                Z = tempdf['Boltzmann_weight'].sum()
-                tempdf['Boltzmann_weight_normalized'] = tempdf['Boltzmann_weight'] / Z
-                # Create a dictionary of weights with 'filename' as keys
-                new_weights = pd.Series(tempdf['Boltzmann_weight_normalized'].values, index=tempdf['filename']).to_dict()
-                self.weight_dict.update(new_weights)
-                # Prepare the output row
-                numerical_cols = tempdf.select_dtypes(include=[np.number]).columns.tolist()
-                non_numerical_cols = tempdf.select_dtypes(exclude=[np.number]).columns.tolist()
-                # Exclude intermediate calculation columns from numerical columns
-                intermediate_cols = ['Exponent', 'Exponent_shifted', 'Boltzmann_weight', 'Boltzmann_weight_normalized']
-                numerical_cols = [col for col in numerical_cols if col not in intermediate_cols]
-                # Weight numerical columns
-                weighted_values = {}
-                for col in numerical_cols:
-                    weighted_values[col] = (tempdf[col] * tempdf['Boltzmann_weight_normalized']).sum()
-                # Keep the first value for non-numerical columns
-                first_row = tempdf.iloc[0]
-                for col in non_numerical_cols:
-                    weighted_values[col] = first_row[col]
-                # Create the output row as a DataFrame
-                output_df = pd.DataFrame([weighted_values])
-                output_df['filename'] = [name]
-            weighted_df = pd.concat([weighted_df, output_df])
-        columns_order = ['filename', 'smiles'] + [col for col in weighted_df.columns if col not in ['filename', 'smiles']]
-        # Save self.weight_dict as a CSV file
-        weights_df = pd.DataFrame(list(self.weight_dict.items()), columns=['filename', 'boltzmann_weight'])
-        weights_df.to_csv(str(self.prefix) + 'boltzmann_weights.csv', index=False)
-        weighted_df = weighted_df[columns_order]  
-        weighted_df = weighted_df.drop('scfenergy', axis=1)  
-        weighted_df = weighted_df.round(4)  
-        weighted_df.to_csv(ensemble_mol_csv, index=False)
+            for row_index, row in group.iterrows():
+                filename = str(row["filename"])
+                weight = float(weights[row_index])
+                self.weight_dict[filename] = weight
+                weight_rows.append(
+                    {
+                        "component_id": component_id,
+                        "filename": filename,
+                        "scfenergy_hartree": float(row["scfenergy"]),
+                        "relative_energy_kcal_mol": float(
+                            (row["scfenergy"] - energies.min())
+                            * HARTREE_TO_KCAL_MOL
+                        ),
+                        "boltzmann_weight": weight,
+                        "temperature_K": self.temp,
+                        "is_lowest_energy": int(row_index == lowest_position),
+                    }
+                )
+
+            output = group.iloc[0].drop(labels=["_component_id"]).to_dict()
+            numeric_columns = group.select_dtypes(include=[np.number]).columns
+            for column in numeric_columns:
+                if column == "scfenergy" or column in _MOLECULE_ID_NUMERIC:
+                    continue
+                output[column] = weighted_numeric_value(group[column], weights)
+            output["filename"] = str(component_id)
+            if "component_id" in output:
+                output["component_id"] = str(component_id)
+            if "conformer_id" in output:
+                output["conformer_id"] = pd.NA
+            if "conformer_rank" in output:
+                output["conformer_rank"] = pd.NA
+            output.pop("scfenergy", None)
+            output.update(
+                {
+                    "aggregation_method": "boltzmann",
+                    "aggregation_temperature_K": self.temp,
+                    "conformer_count": int(len(group)),
+                    "effective_conformer_count": float(np.exp(entropy)),
+                    "lowest_energy_conformer": str(
+                        group.iloc[lowest_position]["filename"]
+                    ),
+                    "lowest_energy_hartree": float(energies.min()),
+                    "boltzmann_weighted_energy_hartree": float(
+                        np.dot(energies, weights)
+                    ),
+                }
+            )
+            output_rows.append(output)
+
+        output_df = pd.DataFrame(output_rows)
+        output_df = output_df[
+            ordered_columns(output_df, ["filename", "smiles", "component_id"])
+        ]
+        output_df.to_csv(output_path, index=False)
+        pd.DataFrame(weight_rows).to_csv(
+            Path(self.prefix) / "boltzmann_weights.csv", index=False
+        )
+
+    def _weighted_detail_table(
+        self, input_name, output_name, identity_columns, leading_columns
+    ):
+        table = read_optional_table(self.prefix, input_name)
+        if table is None:
+            emit(
+                f"{input_name} not found in {self.prefix}; skipping aggregation.",
+                style="yellow",
+            )
+            return
+        output_path = Path(self.prefix) / output_name
+        emit(f"Averaging descriptors over conformers into {output_path}", style="cyan")
+        table = attach_component_metadata(
+            table, self.filename_to_component, self.weight_dict
+        )
+        rows = []
+        group_columns = ["_component_id", *identity_columns]
+        for keys, group in table.groupby(group_columns, sort=True, dropna=False):
+            if not isinstance(keys, tuple):
+                keys = (keys,)
+            component_id = str(keys[0])
+            output = group.sort_values("filename").iloc[0].to_dict()
+            weights = group["_weight"].to_numpy(dtype=float)
+            numeric_columns = group.select_dtypes(include=[np.number]).columns
+            excluded = set(identity_columns) | {"_weight"}
+            excluded |= (
+                _ATOM_ID_NUMERIC if "atom_index" in identity_columns else _BOND_ID_NUMERIC
+            )
+            for column in numeric_columns:
+                if column in excluded:
+                    continue
+                output[column] = weighted_numeric_value(group[column], weights)
+            output.pop("_component_id", None)
+            output.pop("_weight", None)
+            output["filename"] = component_id
+            if "component_id" in output:
+                output["component_id"] = component_id
+            output["aggregation_method"] = "boltzmann"
+            output["aggregation_temperature_K"] = self.temp
+            output["represented_conformer_count"] = int(
+                group["filename"].nunique()
+            )
+            rows.append(output)
+        result = pd.DataFrame(rows)
+        result = result[ordered_columns(result, leading_columns)]
+        result.to_csv(output_path, index=False)
 
     def atom_boltz(self):
-        try:
-            atom_df = pd.read_csv(str(self.prefix) + 'atom_level.csv')
-        except FileNotFoundError:
-            emit(f"atom_level.csv not found at {str(self.prefix) + 'atom_level.csv'}, skipping atom_boltz.", style="yellow")
-            return
-        
-        ensemble_atom_csv =str(self.prefix) +  'ensemble_atom_level.csv'
-        emit('Averaging atom-level descriptors over conformers into {}'.format(ensemble_atom_csv), style="cyan")
-        # Map the weights to the atomic DataFrame based on 'filename'
-        atom_df['Weight'] = atom_df['filename'].map(self.weight_dict)
-        atom_df = atom_df.dropna(subset=['Weight'])
-        atom_df['basename'] = atom_df['filename'].str.split('_conf').str[0]
-        weighted_df = pd.DataFrame()
-        for name in atom_df['basename'].unique():
-            # select rows that exactly match this basename
-            tempdf = atom_df[atom_df['basename'] == name]
-            numerical_cols = tempdf.select_dtypes(include=[np.number]).columns.tolist()
-            # remove columns if present (safe removal)
-            for col_to_remove in ['Weight', 'atom_index']:
-                if col_to_remove in numerical_cols:
-                    numerical_cols.remove(col_to_remove)
-            # Group by atom index to compute weighted averages
-            grouped = tempdf.groupby('atom_index')
-            weighted_avgs = grouped.apply(
-    lambda x: pd.Series({col: (x[col] * x['Weight']).sum() / x['Weight'].sum() for col in numerical_cols}),
-    include_groups=False)
-            weighted_avgs.reset_index(inplace=True, drop=False)
-            # For non-numerical columns, retain the first value in each group
-            non_numerical_cols = tempdf.select_dtypes(exclude=[np.number]).columns.tolist()
-            # Get the first occurrence of non-numerical columns per group
-            first_values = grouped[non_numerical_cols].first().reset_index()
-
-            # Merge weighted averages with first values
-            output_atomic_df = pd.merge(weighted_avgs, first_values, on='atom_index')
-            weighted_df = pd.concat([weighted_df, output_atomic_df])
-        weighted_df['filename'] = weighted_df['basename']
-        weighted_df = weighted_df.drop('basename', axis=1)
-        columns_order = ['filename', 'atom_index', 'atom_type'] + [col for col in weighted_df.columns if col not in ['filename', 'atom_index', 'atom_type']]
-        weighted_df = weighted_df[columns_order]
-        weighted_df = weighted_df.round(4)  
-        weighted_df.to_csv(ensemble_atom_csv, index=False)
-
+        self._weighted_detail_table(
+            "atom_level.csv",
+            "ensemble_atom_level.csv",
+            ["atom_index"],
+            ["filename", "atom_index", "atom_type"],
+        )
 
     def bond_boltz(self):
-        try:
-            bond_df = pd.read_csv(str(self.prefix) + 'bond_level.csv')
-        except FileNotFoundError:
-            emit(f"bond_level.csv not found at {str(self.prefix) + 'bond_level.csv'}, skipping bond_boltz.", style="yellow")
-            return
-        ensemble_bond_csv =str(self.prefix) +  'ensemble_bond_level.csv'
-        emit('Averaging bond-level descriptors over conformers into {}'.format(ensemble_bond_csv), style="cyan")
-        # Map the weights to the atomic DataFrame based on 'filename'
-        bond_df['Weight'] = bond_df['filename'].map(self.weight_dict)
-        bond_df = bond_df.dropna(subset=['Weight'])
-        bond_df['basename'] = bond_df['filename'].str.split('_conf').str[0]
-        weighted_df = pd.DataFrame()
-        for name in bond_df['basename'].unique():
-            # select rows that exactly match this basename
-            tempdf = bond_df[bond_df['basename'] == name]
-            numerical_cols = tempdf.select_dtypes(include=[np.number]).columns.tolist()
-            # safe removal of index/weight columns
-            for col_to_remove in ['Weight', 'atom1_idx', 'atom2_idx']:
-                if col_to_remove in numerical_cols:
-                    numerical_cols.remove(col_to_remove)
-            grouped = tempdf.groupby(['atom1_idx', 'atom2_idx'])
-            weighted_avgs = grouped.apply(
-    lambda x: pd.Series({col: (x[col] * x['Weight']).sum() / x['Weight'].sum() for col in numerical_cols}),
-    include_groups=False)
-            weighted_avgs.reset_index(inplace=True, drop=False)
-            # For non-numerical columns, retain the first value in each group
-            non_numerical_cols = tempdf.select_dtypes(exclude=[np.number]).columns.tolist()
-            # Get the first occurrence of non-numerical columns per group
-            first_values = grouped[non_numerical_cols].first().reset_index()
-            # Merge weighted averages with first values
-            output_bond_df = pd.merge(weighted_avgs, first_values, on=['atom1_idx', 'atom2_idx'])
-            weighted_df = pd.concat([weighted_df, output_bond_df])
-        weighted_df['filename'] = weighted_df['basename']
-        weighted_df = weighted_df.drop('basename', axis=1)
-        columns_order = ['filename', 'atom1_idx', 'atom1', 'atom2_idx', 'atom2'] + [col for col in weighted_df.columns if col not in ['filename', 'atom1_idx', 'atom1', 'atom2_idx', 'atom2']]
-        weighted_df = weighted_df[columns_order]
-        weighted_df = weighted_df.round(4)
-        weighted_df.to_csv(ensemble_bond_csv, index=False)
+        self._weighted_detail_table(
+            "bond_level.csv",
+            "ensemble_bond_level.csv",
+            ["atom1_idx", "atom2_idx"],
+            ["filename", "atom1_idx", "atom1", "atom2_idx", "atom2"],
+        )

@@ -79,6 +79,7 @@ def main():
 
 
     first_read = ""
+    mlip_substructure_applied = False
     if args.link:
         # ALL DATA
         all_read = files(calc="link", path=args.link, program=args.program)
@@ -143,14 +144,17 @@ def main():
 
         # MLIP / MACE-Polar extxyz
         if args.mlip_neutral:
+            mlip_substructure = args.substructure if not first_read else ""
             mlip_data = mlip(
                 neutral=args.mlip_neutral,
                 reduced=args.mlip_reduced,
                 oxidized=args.mlip_oxidized,
                 data_dict=data_dicts,
+                substructure=mlip_substructure,
                 output=args.output,
             )
             data_dicts = mlip_data.file_data
+            mlip_substructure_applied = bool(mlip_substructure)
 
         # FUKUI
         if args.fukui_neutral and args.fukui_reduced and args.fukui_oxidized:
@@ -182,26 +186,44 @@ def main():
     if args.substructure != "" and molecule_keys(data_dicts) and first_read:
         substructure_read = files(data_dict=data_dicts, calc="substructure", path=args.opt, suffix=args.suffix_opt)
         data_dicts = substructure(substructure_read.file_data, data_dicts, args.substructure, output=args.output).file_data
-    elif args.substructure != "" and molecule_keys(data_dicts):
+    elif (
+        args.substructure != ""
+        and molecule_keys(data_dicts)
+        and not mlip_substructure_applied
+    ):
         terminal_warning(
             "SMARTS substructure matching requires a quantum-chemistry "
-            "structure; it is not applied to ensemble-only XYZ input."
+            "structure or MLIP EXTXYZ input; it is not applied to "
+            "ensemble-only XYZ input."
         )
 
+    buried_volume_requested = args.volume is not False or args.vall is not False
     if (
-        (args.volume != False or args.vall != False)
+        buried_volume_requested
         and molecule_keys(data_dicts)
-        and first_read
-    ):
-        data_dicts = sterics(first_read, data_dicts, args.volume, args.vall, args.radius, output=args.output).dd
-    elif (
-        (args.volume != False or args.vall != False)
-        and molecule_keys(data_dicts)
+        and not first_read
+        and not args.mlip_neutral
     ):
         terminal_warning(
-            "--volume and --vall require quantum-chemistry structure files; "
-            "use --ensemble_radii for ensemble XYZ buried volumes."
+            "--volume and --vall require quantum-chemistry or MLIP structure "
+            "input; use --ensemble_radii for ensemble-only XYZ buried volumes."
         )
+    if (
+        molecule_keys(data_dicts)
+        and (
+            args.molecular_sterics
+            or (buried_volume_requested and (first_read or args.mlip_neutral))
+        )
+    ):
+        data_dicts = sterics(
+            first_read or {},
+            data_dicts,
+            args.volume if (first_read or args.mlip_neutral) else False,
+            args.vall if (first_read or args.mlip_neutral) else False,
+            args.radius,
+            output=args.output,
+            molecular=args.molecular_sterics,
+        ).dd
 
     df_getter = None
     if molecule_keys(data_dicts):

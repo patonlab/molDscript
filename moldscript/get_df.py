@@ -83,8 +83,12 @@ class get_df:
         for prop in list(moldf.keys()):
             append_run_log(f"\t- {prop}")
         moldf.insert(0, "filename", col)
+        # Preserve full-precision electronic energies for conformer selection
+        # and Boltzmann populations.  The public descriptor CSV remains
+        # rounded for readability, but 1e-4 Hartree rounding is large enough
+        # to perturb populations at room temperature.
+        self.energies = moldf[['filename', 'scfenergy']].copy()
         moldf = moldf.round(4)
-        self.energies = moldf[['filename', 'scfenergy']]
         moldf.drop('scfenergy', axis=1, inplace=True)
         moldf.to_csv(mol_csv, index=False)
 
@@ -138,7 +142,24 @@ class get_df:
             for filename in filenames:
                 idx = self.dd[filename]['substructure']
                 temp_df = bonddf.loc[bonddf['filename'] == filename]
-                filtered_df = temp_df.loc[temp_df['atom1_idx'].isin(idx) | temp_df['atom2_idx'].isin(idx)]
+                selected_bonds = self.dd[filename].get('substructure_bonds', ())
+                if selected_bonds:
+                    selected_bonds = {
+                        tuple(sorted((int(atom1), int(atom2))))
+                        for atom1, atom2 in selected_bonds
+                    }
+                    keep = [
+                        tuple(sorted((int(atom1), int(atom2)))) in selected_bonds
+                        for atom1, atom2 in zip(
+                            temp_df['atom1_idx'], temp_df['atom2_idx']
+                        )
+                    ]
+                    filtered_df = temp_df.loc[keep]
+                else:
+                    filtered_df = temp_df.loc[
+                        temp_df['atom1_idx'].isin(idx)
+                        & temp_df['atom2_idx'].isin(idx)
+                    ]
                 final_df = pd.concat([final_df, filtered_df])
             bonddf = final_df    
         bonddf = bonddf.round(4)
