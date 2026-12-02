@@ -134,6 +134,14 @@ mixes atom identities across conformers.
 - `--ensemble` adds radius-of-gyration and shape min/max/range columns to `molecule_level.csv`, and per-atom buried-volume min/max/Boltzmann-mean/lowest-energy columns to `atom_level.csv` when radii are requested. It does not create additional ensemble-specific CSV files or directories.
 - `MOLDSCRIPT.dat` - a single run log capturing provenance, parsed files, module sections, and CPU-time summaries.
 
+## Example: Comparing descriptors across methods
+
+For 500 aryl bromides, linear centered kernel alignment (CKA) measures how similarly four computational methods describe the same atoms, bonds, and molecules. Bond-length CKA rounds to 1.00 for every method pair. At the atom level, CKA between the MLIP and each DFT method ranges from 0.34 to 0.37 for the charge and Fukui descriptors.
+
+![Atom-, bond-, and molecule-level CKA for MIDI, Def2-SVP, Def2-TZVP, and MLIP on 500 aryl bromides](moldscript/examples/arbr/arbr500_cka.svg)
+
+[Data, plotting script, and instructions to reproduce the figure](moldscript/examples/arbr/README.md)
+
 ## Documentation
 The Read the Docs site (coming soon) will provide the full user guide: [https://moldscript.readthedocs.io](https://moldscript.readthedocs.io)
 
